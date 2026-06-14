@@ -296,6 +296,8 @@ app.post("/api/transactions", async (req, res) => {
   }
 });
 
+export default app;
+
 // Static files / Dev environment config
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
@@ -317,4 +319,6 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  startServer();
+}
