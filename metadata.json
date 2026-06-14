@@ -1,0 +1,6 @@
+{
+  "name": "Pet Nestify",
+  "description": "A premium, modern pet care and shelter management system for animal tracking, sales, food inventory, veterinarians, and medicine records.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

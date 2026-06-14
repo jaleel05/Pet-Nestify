@@ -1,0 +1,16 @@
+{
+  "animals": [],
+  "users": [
+    {
+      "id": "u_1781455894426",
+      "purchasesCount": 0,
+      "name": "Jaleel",
+      "email": "jaleel@gmail.com",
+      "phone": "03168287622"
+    }
+  ],
+  "inventory": [],
+  "doctors": [],
+  "medicines": [],
+  "transactions": []
+}
