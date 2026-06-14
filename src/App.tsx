@@ -20,6 +20,8 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 
 import { Animal, User, InventoryItem, Doctor, Medicine, ActiveTab, Transaction } from './types';
+import { db } from './firebase';
+import { collection, getDocs, doc, setDoc, updateDoc, deleteDoc, getDoc } from 'firebase/firestore';
 import { 
   INITIAL_ANIMALS, 
   INITIAL_USERS, 
@@ -71,21 +73,40 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
 
+  // Helper to fetch collection data
+  const getCollectionData = async (collectionName: string) => {
+    try {
+      const querySnapshot = await getDocs(collection(db, collectionName));
+      const data: any[] = [];
+      querySnapshot.forEach((doc) => {
+        data.push({ ...doc.data(), id: doc.id });
+      });
+      return data;
+    } catch (error) {
+      console.error(`Error loading collection ${collectionName}:`, error);
+      throw error;
+    }
+  };
+
   // Load Full State from standard server API endpoints or localStorage fallback
   const loadState = async () => {
     try {
-      const res = await fetch('/api/state');
-      if (res.ok) {
-        const data = await res.json();
-        if (data.animals) setAnimals(data.animals);
-        if (data.users) setUsers(data.users);
-        if (data.inventory) setInventory(data.inventory);
-        if (data.doctors) setDoctors(data.doctors);
-        if (data.medicines) setMedicines(data.medicines);
-        if (data.transactions) setTransactions(data.transactions);
-      }
+      const [animalsData, usersData, inventoryData, doctorsData, medicinesData, transactionsData] = await Promise.all([
+        getCollectionData("animals"),
+        getCollectionData("users"),
+        getCollectionData("inventory"),
+        getCollectionData("doctors"),
+        getCollectionData("medicines"),
+        getCollectionData("transactions")
+      ]);
+      setAnimals(animalsData);
+      setUsers(usersData);
+      setInventory(inventoryData);
+      setDoctors(doctorsData);
+      setMedicines(medicinesData);
+      setTransactions(transactionsData);
     } catch (e) {
-      console.warn("Express backend offline, utilizing offline active fallback database store.", e);
+      console.warn("Firebase offline, utilizing offline active fallback database store.", e);
       const getOrSeed = <T,>(key: string, initial: T): T => {
         const stored = localStorage.getItem(key);
         if (stored) {
@@ -200,17 +221,12 @@ export default function App() {
   // Animals
   const handleAddAnimal = async (newPet: Omit<Animal, 'id'>) => {
     try {
-      const res = await fetch('/api/animals', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newPet)
-      });
-      if (res.ok) {
-        const added = await res.json();
-        setAnimals(prev => [added, ...prev]);
-      }
+      const id = 'a_' + Date.now().toString();
+      const added: Animal = { ...newPet, id, status: 'Available' };
+      await setDoc(doc(db, "animals", id), added);
+      setAnimals(prev => [added, ...prev]);
     } catch (e) {
-      console.error("Backend error, adding locally", e);
+      console.error("Firebase error, adding locally", e);
       const added: Animal = { ...newPet, id: 'a_' + Date.now() };
       setAnimals(prev => {
         const updated = [added, ...prev];
@@ -241,44 +257,33 @@ export default function App() {
     const buyerName = buyerObj ? buyerObj.name : 'Registered Adopter';
 
     try {
-      // 1. Update animal status on backend
-      await fetch(`/api/animals/${animalId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updatedFields)
-      });
+      await updateDoc(doc(db, "animals", animalId), updatedFields);
 
-      // 2. Increment user purchase count
       if (buyerObj) {
-        await fetch(`/api/users/${userId}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ purchasesCount: buyerObj.purchasesCount + 1 })
-        });
+        await updateDoc(doc(db, "users", userId), { purchasesCount: buyerObj.purchasesCount + 1 });
       }
 
-      // 3. Document adoption transaction
       if (soldPetName) {
-        await fetch('/api/transactions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            type: 'Adoption',
-            itemId: animalId,
-            itemName: soldPetName,
-            quantity: 1,
-            pricePerUnit: soldPetPrice,
-            totalPrice: soldPetPrice,
-            buyerId: userId,
-            buyerName: buyerName
-          })
-        });
+        const txId = 'tx_ad_' + Date.now();
+        const newTx: Transaction = {
+          id: txId,
+          type: 'Adoption',
+          itemId: animalId,
+          itemName: soldPetName,
+          quantity: 1,
+          pricePerUnit: soldPetPrice,
+          totalPrice: soldPetPrice,
+          buyerId: userId,
+          buyerName: buyerName,
+          date: new Date().toISOString().split('T')[0],
+          timestamp: Date.now()
+        };
+        await setDoc(doc(db, "transactions", txId), newTx);
       }
 
-      loadState();
+      await loadState();
     } catch (e) {
-      console.warn("Backend error, falling back locally", e);
-      // Fallback
+      console.warn("Firebase error, falling back locally", e);
       const updatedAnimals = animals.map(a => {
         if (a.id === animalId) {
           return { ...a, ...updatedFields };
@@ -323,17 +328,12 @@ export default function App() {
   // Users
   const handleAddUser = async (userFields: Omit<User, 'id' | 'purchasesCount'>) => {
     try {
-      const res = await fetch('/api/users', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(userFields)
-      });
-      if (res.ok) {
-        const added = await res.json();
-        setUsers(prev => [...prev, added]);
-      }
+      const id = 'u_' + Date.now().toString();
+      const added: User = { ...userFields, id, purchasesCount: 0 };
+      await setDoc(doc(db, "users", id), added);
+      setUsers(prev => [...prev, added]);
     } catch (e) {
-      console.error("Backend error, writing locally", e);
+      console.error("Firebase error, writing locally", e);
       const added: User = { ...userFields, id: 'u_' + Date.now(), purchasesCount: 0 };
       setUsers(prev => {
         const updated = [...prev, added];
@@ -345,15 +345,8 @@ export default function App() {
 
   const handleEditUser = async (userId: string, updatedFields: Partial<User>) => {
     try {
-      const res = await fetch(`/api/users/${userId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updatedFields)
-      });
-      if (res.ok) {
-        const updated = await res.json();
-        setUsers(prev => prev.map(u => u.id === userId ? updated : u));
-      }
+      await updateDoc(doc(db, "users", userId), updatedFields);
+      setUsers(prev => prev.map(u => u.id === userId ? { ...u, ...updatedFields } : u));
     } catch (e) {
       setUsers(prev => {
         const updated = prev.map(u => u.id === userId ? { ...u, ...updatedFields } : u);
@@ -363,26 +356,26 @@ export default function App() {
     }
   };
 
-  const handleDeleteUser = (userId: string) => {
-    setUsers(prev => {
-      const updated = prev.filter(u => u.id !== userId);
-      localStorage.setItem('nestify_users', JSON.stringify(updated));
-      return updated;
-    });
+  const handleDeleteUser = async (userId: string) => {
+    try {
+      await deleteDoc(doc(db, "users", userId));
+      setUsers(prev => prev.filter(u => u.id !== userId));
+    } catch (e) {
+      setUsers(prev => {
+        const updated = prev.filter(u => u.id !== userId);
+        localStorage.setItem('nestify_users', JSON.stringify(updated));
+        return updated;
+      });
+    }
   };
 
   // Food Inventory
   const handleAddInventory = async (newItem: Omit<InventoryItem, 'id'>) => {
     try {
-      const res = await fetch('/api/inventory', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newItem)
-      });
-      if (res.ok) {
-        const added = await res.json();
-        setInventory(prev => [...prev, added]);
-      }
+      const id = 'i_' + Date.now().toString();
+      const added: InventoryItem = { ...newItem, id };
+      await setDoc(doc(db, "inventory", id), added);
+      setInventory(prev => [...prev, added]);
     } catch (e) {
       const added: InventoryItem = { ...newItem, id: 'i_' + Date.now() };
       setInventory(prev => {
@@ -400,27 +393,24 @@ export default function App() {
     const updatedQty = Math.max(0, item.quantity - qty);
 
     try {
-      await fetch(`/api/inventory/${itemId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ quantity: updatedQty })
-      });
+      await updateDoc(doc(db, "inventory", itemId), { quantity: updatedQty });
 
-      await fetch('/api/transactions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: 'Food',
-          itemId: itemId,
-          itemName: item.name,
-          quantity: qty,
-          pricePerUnit: item.price,
-          totalPrice: item.price * qty,
-          buyerName: 'Walk-in Customer'
-        })
-      });
+      const txId = 'tx_fd_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+      const newTx: Transaction = {
+        id: txId,
+        type: 'Food',
+        itemId: itemId,
+        itemName: item.name,
+        quantity: qty,
+        pricePerUnit: item.price,
+        totalPrice: item.price * qty,
+        buyerName: 'Walk-in Customer',
+        date: new Date().toISOString().split('T')[0],
+        timestamp: Date.now()
+      };
+      await setDoc(doc(db, "transactions", txId), newTx);
 
-      loadState();
+      await loadState();
     } catch (e) {
       const updated = inventory.map(item => {
         if (item.id === itemId) {
@@ -456,15 +446,8 @@ export default function App() {
     if (!item) return;
 
     try {
-      const res = await fetch(`/api/inventory/${itemId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ quantity: item.quantity + qty })
-      });
-      if (res.ok) {
-        const updatedItem = await res.json();
-        setInventory(prev => prev.map(i => i.id === itemId ? updatedItem : i));
-      }
+      await updateDoc(doc(db, "inventory", itemId), { quantity: item.quantity + qty });
+      setInventory(prev => prev.map(i => i.id === itemId ? { ...i, quantity: i.quantity + qty } : i));
     } catch (e) {
       const updated = inventory.map(item => {
         if (item.id === itemId) {
@@ -479,7 +462,7 @@ export default function App() {
 
   const handleDeleteInventory = async (itemId: string) => {
     try {
-      await fetch(`/api/inventory/${itemId}`, { method: 'DELETE' });
+      await deleteDoc(doc(db, "inventory", itemId));
       setInventory(prev => prev.filter(i => i.id !== itemId));
     } catch (e) {
       const updated = inventory.filter(item => item.id !== itemId);
@@ -491,17 +474,12 @@ export default function App() {
   // Doctors / Veterinarians
   const handleAddDoctor = async (newDoc: Omit<Doctor, 'id'>) => {
     try {
-      const res = await fetch('/api/doctors', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newDoc)
-      });
-      if (res.ok) {
-        const added = await res.json();
-        setDoctors(prev => [added, ...prev]);
-      }
+      const id = 'd_' + Date.now().toString();
+      const added: Doctor = { ...newDoc, id };
+      await setDoc(doc(db, "doctors", id), added);
+      setDoctors(prev => [added, ...prev]);
     } catch (e) {
-      console.error("Backend error, adding doctor locally", e);
+      console.error("Firebase error, adding doctor locally", e);
       const added: Doctor = { ...newDoc, id: 'd_' + Date.now() };
       setDoctors(prev => {
         const updated = [added, ...prev];
@@ -513,17 +491,10 @@ export default function App() {
 
   const handleEditDoctor = async (id: string, updatedFields: Partial<Doctor>) => {
     try {
-      const res = await fetch(`/api/doctors/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updatedFields)
-      });
-      if (res.ok) {
-        const updated = await res.json();
-        setDoctors(prev => prev.map(d => d.id === id ? updated : d));
-      }
+      await updateDoc(doc(db, "doctors", id), updatedFields);
+      setDoctors(prev => prev.map(d => d.id === id ? { ...d, ...updatedFields } : d));
     } catch (e) {
-      console.error("Backend error, editing doctor locally", e);
+      console.error("Firebase error, editing doctor locally", e);
       setDoctors(prev => {
         const updated = prev.map(d => d.id === id ? { ...d, ...updatedFields } : d);
         localStorage.setItem('nestify_doctors', JSON.stringify(updated));
@@ -534,12 +505,10 @@ export default function App() {
 
   const handleDeleteDoctor = async (id: string) => {
     try {
-      const res = await fetch(`/api/doctors/${id}`, { method: 'DELETE' });
-      if (res.ok) {
-        setDoctors(prev => prev.filter(d => d.id !== id));
-      }
+      await deleteDoc(doc(db, "doctors", id));
+      setDoctors(prev => prev.filter(d => d.id !== id));
     } catch (e) {
-      console.error("Backend error, deleting doctor locally", e);
+      console.error("Firebase error, deleting doctor locally", e);
       setDoctors(prev => {
         const updated = prev.filter(d => d.id !== id);
         localStorage.setItem('nestify_doctors', JSON.stringify(updated));
@@ -551,15 +520,10 @@ export default function App() {
   // Medicines
   const handleAddMedicine = async (newMed: Omit<Medicine, 'id'>) => {
     try {
-      const res = await fetch('/api/medicines', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newMed)
-      });
-      if (res.ok) {
-        const added = await res.json();
-        setMedicines(prev => [added, ...prev]);
-      }
+      const id = 'm_' + Date.now().toString();
+      const added: Medicine = { ...newMed, id };
+      await setDoc(doc(db, "medicines", id), added);
+      setMedicines(prev => [added, ...prev]);
     } catch (e) {
       const added: Medicine = { ...newMed, id: 'm_' + Date.now() };
       setMedicines(prev => {
@@ -577,27 +541,24 @@ export default function App() {
     const updatedQty = Math.max(0, med.quantity - qty);
 
     try {
-      await fetch(`/api/medicines/${medId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ quantity: updatedQty })
-      });
+      await updateDoc(doc(db, "medicines", medId), { quantity: updatedQty });
 
-      await fetch('/api/transactions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: 'Medicine',
-          itemId: medId,
-          itemName: med.name,
-          quantity: qty,
-          pricePerUnit: med.price,
-          totalPrice: med.price * qty,
-          buyerName: 'Walk-in Customer'
-        })
-      });
+      const txId = 'tx_med_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+      const newTx: Transaction = {
+        id: txId,
+        type: 'Medicine',
+        itemId: medId,
+        itemName: med.name,
+        quantity: qty,
+        pricePerUnit: med.price,
+        totalPrice: med.price * qty,
+        buyerName: 'Walk-in Customer',
+        date: new Date().toISOString().split('T')[0],
+        timestamp: Date.now()
+      };
+      await setDoc(doc(db, "transactions", txId), newTx);
 
-      loadState();
+      await loadState();
     } catch (e) {
       const updated = medicines.map(med => {
         if (med.id === medId) {
@@ -630,7 +591,7 @@ export default function App() {
 
   const handleDeleteMedicine = async (medId: string) => {
     try {
-      await fetch(`/api/medicines/${medId}`, { method: 'DELETE' });
+      await deleteDoc(doc(db, "medicines", medId));
       setMedicines(prev => prev.filter(m => m.id !== medId));
     } catch (e) {
       const updated = medicines.filter(med => med.id !== medId);
@@ -642,12 +603,29 @@ export default function App() {
   // Standalone general sales checkout logging
   const handleAddTransaction = async (newTxFields: Omit<Transaction, 'id' | 'timestamp'>) => {
     try {
-      await fetch('/api/transactions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newTxFields)
-      });
-      loadState();
+      const txId = 'tx_' + (newTxFields.type === 'Food' ? 'fd_' : newTxFields.type === 'Medicine' ? 'med_' : 'ad_') + Date.now();
+      const added: Transaction = {
+        ...newTxFields,
+        id: txId,
+        timestamp: Date.now()
+      };
+      await setDoc(doc(db, "transactions", txId), added);
+
+      if (newTxFields.type === 'Food') {
+        const item = inventory.find(i => i.id === newTxFields.itemId);
+        if (item) {
+          const quantity = Math.max(0, item.quantity - newTxFields.quantity);
+          await updateDoc(doc(db, "inventory", newTxFields.itemId), { quantity });
+        }
+      } else if (newTxFields.type === 'Medicine') {
+        const med = medicines.find(m => m.id === newTxFields.itemId);
+        if (med) {
+          const quantity = Math.max(0, med.quantity - newTxFields.quantity);
+          await updateDoc(doc(db, "medicines", newTxFields.itemId), { quantity });
+        }
+      }
+
+      await loadState();
     } catch (e) {
       console.error(e);
       const txId = 'tx_' + (newTxFields.type === 'Food' ? 'fd_' : newTxFields.type === 'Medicine' ? 'med_' : 'ad_') + Date.now();
